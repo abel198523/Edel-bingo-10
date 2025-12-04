@@ -8,7 +8,6 @@ const server = http.createServer(app);
 const wss = new WebSocket.Server({ server });
 
 const SELECTION_TIME = 45;
-const GAME_TIME = 30;
 const WINNER_DISPLAY_TIME = 5;
 
 let gameState = {
@@ -67,6 +66,16 @@ function broadcast(message) {
     });
 }
 
+function getConfirmedPlayersCount() {
+    let count = 0;
+    gameState.players.forEach((player) => {
+        if (player.isCardConfirmed) {
+            count++;
+        }
+    });
+    return count;
+}
+
 function startSelectionPhase() {
     gameState.phase = 'selection';
     gameState.timeLeft = SELECTION_TIME;
@@ -87,18 +96,19 @@ function startSelectionPhase() {
 
 function startGamePhase() {
     gameState.phase = 'game';
-    gameState.timeLeft = GAME_TIME;
+    gameState.timeLeft = -1;
     initializeMasterNumbers();
     
     broadcast({
         type: 'phase_change',
         phase: 'game',
-        timeLeft: gameState.timeLeft,
+        timeLeft: -1,
         players: getPlayersInfo()
     });
 }
 
 function startWinnerDisplay(winnerInfo) {
+    stopNumberCalling();
     gameState.phase = 'winner';
     gameState.timeLeft = WINNER_DISPLAY_TIME;
     gameState.winner = winnerInfo;
@@ -140,6 +150,16 @@ function startNumberCalling() {
                     letter: call.letter,
                     calledNumbers: gameState.calledNumbers
                 });
+            } else {
+                stopNumberCalling();
+                broadcast({
+                    type: 'all_numbers_called'
+                });
+                setTimeout(() => {
+                    if (gameState.phase === 'game') {
+                        startSelectionPhase();
+                    }
+                }, 5000);
             }
         }
     }, 3000);
@@ -153,6 +173,10 @@ function stopNumberCalling() {
 }
 
 function gameLoop() {
+    if (gameState.phase === 'game') {
+        return;
+    }
+    
     gameState.timeLeft--;
     
     broadcast({
@@ -163,15 +187,14 @@ function gameLoop() {
     
     if (gameState.timeLeft <= 0) {
         if (gameState.phase === 'selection') {
-            startGamePhase();
-            startNumberCalling();
-        } else if (gameState.phase === 'game') {
-            stopNumberCalling();
-            const simulatedWinner = {
-                username: 'Player_' + Math.floor(Math.random() * 100),
-                cardId: Math.floor(Math.random() * 99) + 1
-            };
-            startWinnerDisplay(simulatedWinner);
+            const confirmedPlayers = getConfirmedPlayersCount();
+            
+            if (confirmedPlayers >= 1) {
+                startGamePhase();
+                startNumberCalling();
+            } else {
+                startSelectionPhase();
+            }
         } else if (gameState.phase === 'winner') {
             startSelectionPhase();
         }
@@ -233,7 +256,6 @@ wss.on('connection', (ws) => {
                     if (gameState.phase === 'game' && gameState.players.has(playerId)) {
                         const p = gameState.players.get(playerId);
                         if (p.isCardConfirmed && data.isValid) {
-                            stopNumberCalling();
                             startWinnerDisplay({
                                 username: p.username,
                                 cardId: p.selectedCardId

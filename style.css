@@ -616,3 +616,64 @@ html, body {
 .btn-icon {
     font-size: 1.1em;
 }
+
+.winner-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: rgba(0, 0, 0, 0.9);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+}
+
+.winner-content {
+    text-align: center;
+    padding: 40px;
+    background: linear-gradient(135deg, #2c293d 0%, #1a1a2e 100%);
+    border-radius: 20px;
+    border: 3px solid var(--color-accent);
+    box-shadow: 0 0 50px rgba(255, 193, 7, 0.5);
+    animation: winnerPulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes winnerPulse {
+    from {
+        transform: scale(1);
+        box-shadow: 0 0 30px rgba(255, 193, 7, 0.5);
+    }
+    to {
+        transform: scale(1.02);
+        box-shadow: 0 0 60px rgba(255, 193, 7, 0.8);
+    }
+}
+
+.winner-title {
+    font-size: 3em;
+    font-weight: bold;
+    color: var(--color-accent);
+    text-shadow: 2px 2px 10px rgba(255, 193, 7, 0.5);
+    margin-bottom: 20px;
+    animation: winnerBounce 0.5s ease-in-out infinite alternate;
+}
+
+@keyframes winnerBounce {
+    from { transform: translateY(0); }
+    to { transform: translateY(-10px); }
+}
+
+.winner-username {
+    font-size: 2em;
+    font-weight: bold;
+    color: #fff;
+    margin-bottom: 15px;
+}
+
+.winner-card {
+    font-size: 1.5em;
+    color: #27ae60;
+    font-weight: bold;
+}

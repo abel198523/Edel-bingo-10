@@ -1,38 +1,177 @@
 
-// Chewatabingo Game Logic - New Design
-
-// Screen IDs
 const LANDING_SCREEN = 'landing-screen';
 const SELECTION_SCREEN = 'selection-screen';
 const GAME_SCREEN = 'game-screen';
 
-// Timer Constants
-const SELECTION_TIME = 45;
-const GAME_SIMULATION_TIME = 30;
-
-// Game state
 let masterNumbers = [];
 let calledNumbers = [];
 let playerCard = [];
 let markedCells = new Set();
-let autoCallInterval = null;
-let selectionTimerInterval = null;
-let gameTimerInterval = null;
 
 let currentStake = 10;
 let selectedCardId = null;
 let isCardConfirmed = false;
 let hasPlayerCard = false;
+let myPlayerId = null;
+let myUsername = 'Guest';
 
-// Initialize Telegram WebApp
+let ws = null;
+let reconnectAttempts = 0;
+const MAX_RECONNECT_ATTEMPTS = 10;
+
 let tg = window.Telegram?.WebApp;
 if (tg) {
     tg.expand();
+    if (tg.initDataUnsafe?.user?.username) {
+        myUsername = tg.initDataUnsafe.user.username;
+    } else if (tg.initDataUnsafe?.user?.first_name) {
+        myUsername = tg.initDataUnsafe.user.first_name;
+    }
 }
 
-// =========================================================================
-//                             SCREEN FLOW LOGIC
-// =========================================================================
+function connectWebSocket() {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}`;
+    
+    ws = new WebSocket(wsUrl);
+    
+    ws.onopen = function() {
+        console.log('Connected to server');
+        reconnectAttempts = 0;
+        updateConnectionStatus(true);
+        
+        ws.send(JSON.stringify({
+            type: 'set_username',
+            username: myUsername
+        }));
+    };
+    
+    ws.onclose = function() {
+        console.log('Disconnected from server');
+        updateConnectionStatus(false);
+        
+        if (reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+            reconnectAttempts++;
+            setTimeout(connectWebSocket, 2000);
+        }
+    };
+    
+    ws.onerror = function(error) {
+        console.error('WebSocket error:', error);
+    };
+    
+    ws.onmessage = function(event) {
+        try {
+            const data = JSON.parse(event.data);
+            handleServerMessage(data);
+        } catch (e) {
+            console.error('Error parsing message:', e);
+        }
+    };
+}
+
+function handleServerMessage(data) {
+    switch (data.type) {
+        case 'init':
+            myPlayerId = data.playerId;
+            handlePhaseSync(data.phase, data.timeLeft, data.calledNumbers, data.winner);
+            break;
+            
+        case 'phase_change':
+            if (data.phase === 'selection') {
+                goToSelectionScreen();
+            } else if (data.phase === 'game') {
+                goToGameScreen();
+            } else if (data.phase === 'winner') {
+                showWinnerAnnouncement(data.winner);
+            }
+            updateTimer(data.timeLeft);
+            break;
+            
+        case 'timer_update':
+            updateTimer(data.timeLeft);
+            if (data.phase === 'selection') {
+                hideWinnerAnnouncement();
+                if (document.getElementById(SELECTION_SCREEN).style.display !== 'flex') {
+                    goToSelectionScreen();
+                }
+            } else if (data.phase === 'game') {
+                hideWinnerAnnouncement();
+                if (document.getElementById(GAME_SCREEN).style.display !== 'flex') {
+                    goToGameScreen();
+                }
+            } else if (data.phase === 'winner') {
+            }
+            break;
+            
+        case 'number_called':
+            calledNumbers = data.calledNumbers;
+            displayCalledNumber(data.number, data.letter);
+            markMasterGrid(data.number);
+            updateCallHistory();
+            break;
+            
+        case 'card_confirmed':
+            isCardConfirmed = true;
+            hasPlayerCard = true;
+            showCardConfirmedUI(data.cardId);
+            break;
+    }
+}
+
+function handlePhaseSync(phase, timeLeft, serverCalledNumbers, winner) {
+    calledNumbers = serverCalledNumbers || [];
+    
+    if (phase === 'selection') {
+        hideWinnerAnnouncement();
+        goToSelectionScreen();
+    } else if (phase === 'game') {
+        hideWinnerAnnouncement();
+        goToGameScreen();
+        initializeMasterGrid();
+        calledNumbers.forEach(num => markMasterGrid(num));
+        if (calledNumbers.length > 0) {
+            const lastNum = calledNumbers[calledNumbers.length - 1];
+            displayCalledNumber(lastNum, getLetterForNumber(lastNum));
+        }
+        updateCallHistory();
+    } else if (phase === 'winner') {
+        switchScreen(GAME_SCREEN);
+        if (winner) {
+            showWinnerAnnouncement(winner);
+        }
+    }
+    
+    updateTimer(timeLeft);
+}
+
+function updateConnectionStatus(connected) {
+    const statusDot = document.querySelector('.status-dot');
+    const statusText = document.querySelector('.connection-status span:last-child');
+    
+    if (statusDot && statusText) {
+        if (connected) {
+            statusDot.classList.remove('disconnected');
+            statusDot.classList.add('connected');
+            statusText.textContent = 'Connected';
+        } else {
+            statusDot.classList.remove('connected');
+            statusDot.classList.add('disconnected');
+            statusText.textContent = 'Reconnecting...';
+        }
+    }
+}
+
+function updateTimer(timeLeft) {
+    const selectionTimer = document.getElementById('time-left');
+    if (selectionTimer) {
+        if (timeLeft <= 0) {
+            selectionTimer.textContent = 'GO!';
+        } else {
+            selectionTimer.textContent = `${timeLeft}s`;
+        }
+    }
+}
 
 function switchScreen(targetId) {
     const screens = [LANDING_SCREEN, SELECTION_SCREEN, GAME_SCREEN];
@@ -42,11 +181,27 @@ function switchScreen(targetId) {
             screen.style.display = (id === targetId) ? 'flex' : 'none';
         }
     });
-    if (targetId !== SELECTION_SCREEN) clearInterval(selectionTimerInterval);
-    if (targetId !== GAME_SCREEN) stopAutoCall();
 }
 
-// 1. Landing Screen Handlers
+function goToSelectionScreen() {
+    selectedCardId = null;
+    isCardConfirmed = false;
+    hasPlayerCard = false;
+    
+    document.getElementById('current-stake').textContent = currentStake;
+    
+    switchScreen(SELECTION_SCREEN);
+    initializeSelectionGrid();
+    hideWinnerAnnouncement();
+}
+
+function goToGameScreen() {
+    switchScreen(GAME_SCREEN);
+    initializeMasterGrid();
+    generatePlayerCard(selectedCardId);
+    hideWinnerAnnouncement();
+}
+
 function handleStakeSelection(event) {
     document.querySelectorAll('.stake-btn').forEach(btn => {
         btn.classList.remove('active-stake');
@@ -59,28 +214,25 @@ function handleStakeSelection(event) {
     playBtn.textContent = `▷ Play ${currentStake} ETB`;
 }
 
-function startSelectionPhase() {
-    stopAutoCall();
-    selectedCardId = null;
-    isCardConfirmed = false;
-    hasPlayerCard = false;
-    
+function joinGame() {
+    switchScreen(SELECTION_SCREEN);
     document.getElementById('current-stake').textContent = currentStake;
     
-    switchScreen(SELECTION_SCREEN);
-    initializeSelectionGrid();
-    startSelectionTimer();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+        initializeSelectionGrid();
+    }
 }
 
-// 2. Selection Screen Handlers
 function initializeSelectionGrid() {
     const grid = document.getElementById('card-selection-grid');
     const confirmBtn = document.getElementById('confirm-card-btn');
     const statusEl = document.getElementById('confirmation-status');
 
-    confirmBtn.disabled = true;
-    confirmBtn.textContent = 'ካርዱን አረጋግጥ';
-    statusEl.textContent = 'ካርድ ይምረጡና አረጋግጡ';
+    if (!isCardConfirmed) {
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'ካርዱን አረጋግጥ';
+        statusEl.textContent = 'ካርድ ይምረጡና አረጋግጡ';
+    }
     
     grid.innerHTML = '';
     
@@ -90,10 +242,12 @@ function initializeSelectionGrid() {
         cell.textContent = i;
         cell.dataset.cardId = i;
         
-        if (Math.random() < 0.2) {
-             cell.classList.add('taken');
-        } else {
-             cell.addEventListener('click', function() { selectCard(cell); });
+        if (isCardConfirmed && parseInt(selectedCardId) === i) {
+            cell.classList.add('selected');
+        } else if (Math.random() < 0.2) {
+            cell.classList.add('taken');
+        } else if (!isCardConfirmed) {
+            cell.addEventListener('click', function() { selectCard(cell); });
         }
         
         grid.appendChild(cell);
@@ -119,120 +273,43 @@ function selectCard(cell) {
     
     confirmBtn.disabled = false;
     statusEl.textContent = `Card ${cardId} ተመርጧል። ለማረጋገጥ ይጫኑ።`;
+    
+    if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+            type: 'select_card',
+            cardId: cardId
+        }));
+    }
 }
 
 function handleCardConfirmation() {
     if (!selectedCardId || isCardConfirmed) return;
     
+    if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+            type: 'confirm_card',
+            cardId: selectedCardId
+        }));
+    }
+}
+
+function showCardConfirmedUI(cardId) {
     const confirmBtn = document.getElementById('confirm-card-btn');
     const statusEl = document.getElementById('confirmation-status');
     
-    isCardConfirmed = true;
-    hasPlayerCard = true; 
-    
     confirmBtn.disabled = true;
     confirmBtn.textContent = 'ካርድዎ ተረጋግጧል።';
-    statusEl.textContent = `ካርድ ${selectedCardId} ተረጋግጧል። ጨዋታው እስኪጀመር ይጠብቁ።`;
+    statusEl.textContent = `ካርድ ${cardId} ተረጋግጧል። ጨዋታው እስኪጀመር ይጠብቁ።`;
     
     document.querySelectorAll('.card-select-cell').forEach(cell => {
         const newCell = cell.cloneNode(true);
         cell.parentNode.replaceChild(newCell, cell);
     });
     
-    const confirmedCell = document.querySelector(`.card-select-cell[data-card-id="${selectedCardId}"]`);
+    const confirmedCell = document.querySelector(`.card-select-cell[data-card-id="${cardId}"]`);
     if(confirmedCell) confirmedCell.classList.add('selected');
 }
 
-// === TIMER LOGIC ===
-function startSelectionTimer() {
-    let timeLeft = SELECTION_TIME;
-    const timeDisplay = document.getElementById('time-left');
-
-    if (selectionTimerInterval) clearInterval(selectionTimerInterval);
-    
-    timeDisplay.textContent = `${timeLeft}s`;
-
-    selectionTimerInterval = setInterval(() => {
-        timeLeft--;
-        timeDisplay.textContent = `${timeLeft}s`;
-
-        if (timeLeft <= 0) {
-            clearInterval(selectionTimerInterval);
-            timeDisplay.textContent = 'GO!';
-            startGame(selectedCardId); 
-        }
-    }, 1000);
-}
-
-// 3. Game Start
-function startGame(cardId) {
-    if (!isCardConfirmed || !cardId) {
-        hasPlayerCard = false;
-    } else {
-        hasPlayerCard = true;
-    }
-    
-    switchScreen(GAME_SCREEN);
-    
-    initializeMasterGrid();
-    generatePlayerCard(cardId); 
-    
-    startAutoCall(); 
-    startGameSimulationTimer();
-}
-
-function startGameSimulationTimer() {
-    let timeLeft = GAME_SIMULATION_TIME;
-    
-    if (gameTimerInterval) clearInterval(gameTimerInterval);
-    
-    gameTimerInterval = setInterval(() => {
-        timeLeft--;
-
-        if (timeLeft <= 0) {
-            clearInterval(gameTimerInterval);
-            gameTimerInterval = null;
-
-            stopAutoCall();
-            document.getElementById('call-letter').textContent = '';
-            document.getElementById('call-number').textContent = 'WIN!';
-            
-            setTimeout(() => {
-                endGame();
-            }, 3000);
-        }
-    }, 1000);
-}
-
-function endGame() {
-    stopAutoCall();
-    if (gameTimerInterval) clearInterval(gameTimerInterval);
-    if (selectionTimerInterval) clearInterval(selectionTimerInterval);
-
-    startSelectionPhase();
-}
-
-// =========================================================================
-//                             BINGO LOGIC
-// =========================================================================
-
-function startAutoCall() {
-    if (autoCallInterval) clearInterval(autoCallInterval);
-    if (document.getElementById(GAME_SCREEN).style.display === 'flex') {
-        autoCallInterval = setInterval(function() {
-            callNumber();
-        }, 3000);
-    }
-}
-
-function stopAutoCall() {
-    if (autoCallInterval) {
-        clearInterval(autoCallInterval);
-        autoCallInterval = null;
-    }
-}
-
-// Get letter for a bingo number
 function getLetterForNumber(num) {
     if (num >= 1 && num <= 15) return 'B';
     if (num >= 16 && num <= 30) return 'I';
@@ -252,15 +329,11 @@ function getCallClass(num) {
     return `${letter.toLowerCase()}-call`;
 }
 
-// Create the master grid (1-75)
 function initializeMasterGrid() {
     const masterGrid = document.getElementById('master-grid');
     masterGrid.innerHTML = '';
     masterNumbers = [];
-    calledNumbers = []; 
     
-    // Grid is 5 columns x 15 rows
-    // Column 0: 1-15 (B), Column 1: 16-30 (I), etc.
     for (let row = 0; row < 15; row++) {
         for (let col = 0; col < 5; col++) {
             const number = (col * 15) + row + 1;
@@ -275,16 +348,30 @@ function initializeMasterGrid() {
     
     document.getElementById('call-letter').textContent = '';
     document.getElementById('call-number').textContent = '--';
-    updateCallHistory();
 }
 
-// Generate player card from fixed cards data
+function markMasterGrid(number) {
+    document.querySelectorAll('.master-cell').forEach(cell => {
+        if (parseInt(cell.dataset.number) === number) {
+            cell.classList.add('called');
+        }
+    });
+}
+
+function displayCalledNumber(number, letter) {
+    document.getElementById('call-letter').textContent = letter;
+    document.getElementById('call-number').textContent = number;
+    
+    const callCircle = document.getElementById('current-call');
+    callCircle.className = 'current-call-circle';
+}
+
 function generatePlayerCard(cardId = null) {
     const playerCardEl = document.getElementById('player-bingo-card');
     const watchPlacard = document.getElementById('watch-only-placard');
     const cardTitle = document.getElementById('card-number-title');
     
-    if (!hasPlayerCard) {
+    if (!hasPlayerCard || !cardId) {
         playerCardEl.innerHTML = '';
         watchPlacard.style.display = 'flex';
         cardTitle.textContent = 'Card Number --';
@@ -298,10 +385,10 @@ function generatePlayerCard(cardId = null) {
     
     cardTitle.textContent = `Card Number ${cardId}`;
     
-    // Get the fixed card data for this cardId
     const cardData = BINGO_CARDS[cardId];
     if (!cardData) {
         console.error('Card not found:', cardId);
+        watchPlacard.style.display = 'flex';
         return;
     }
     
@@ -315,7 +402,6 @@ function generatePlayerCard(cardId = null) {
             const number = cardData[row][col];
             
             if (number === 0) {
-                // FREE space (center)
                 cell.textContent = 'F';
                 cell.classList.add('free-space', 'marked');
                 cell.dataset.number = 'free';
@@ -324,6 +410,10 @@ function generatePlayerCard(cardId = null) {
                 cell.textContent = number;
                 cell.dataset.number = number;
                 playerCard.push(number);
+                
+                if (calledNumbers.includes(number)) {
+                    cell.classList.add('callable');
+                }
                 
                 cell.addEventListener('click', function() {
                     toggleCell(cell);
@@ -335,7 +425,6 @@ function generatePlayerCard(cardId = null) {
     }
 }
 
-// Toggle cell marking
 function toggleCell(cell) {
     const number = cell.dataset.number;
     
@@ -355,37 +444,6 @@ function toggleCell(cell) {
     }
 }
 
-// Call a random number
-function callNumber() {
-    const uncalledNumbers = masterNumbers.filter(num => !calledNumbers.includes(num));
-    
-    if (uncalledNumbers.length === 0) {
-        stopAutoCall();
-        document.getElementById('call-letter').textContent = '';
-        document.getElementById('call-number').textContent = 'END';
-        return;
-    }
-    
-    const randomIndex = Math.floor(Math.random() * uncalledNumbers.length);
-    const calledNumber = uncalledNumbers[randomIndex];
-    
-    calledNumbers.push(calledNumber);
-    
-    const letter = getLetterForNumber(calledNumber);
-    document.getElementById('call-letter').textContent = letter;
-    document.getElementById('call-number').textContent = calledNumber;
-    
-    updateCallHistory();
-    
-    // Mark the number in the master grid
-    document.querySelectorAll('.master-cell').forEach(cell => {
-        if (parseInt(cell.dataset.number) === calledNumber) {
-            cell.classList.add('called');
-        }
-    });
-}
-
-// Update call history display
 function updateCallHistory() {
     const historyContainer = document.getElementById('call-history');
     historyContainer.innerHTML = '';
@@ -401,7 +459,6 @@ function updateCallHistory() {
     });
 }
 
-// Check if player has bingo
 function checkForBingo() {
     const grid = Array(5).fill().map(() => Array(5).fill(false));
     const playerCells = document.querySelectorAll('#player-bingo-card .player-cell');
@@ -415,7 +472,6 @@ function checkForBingo() {
         }
     });
 
-    // Check rows, columns, and diagonals
     for (let i = 0; i < 5; i++) {
         if (grid[i].every(cell => cell)) return true;
         if (grid.every(row => row[i])) return true;
@@ -426,62 +482,81 @@ function checkForBingo() {
     return false;
 }
 
-// Set up event listeners
-function setupEventListeners() {
+function showWinnerAnnouncement(winner) {
+    let winnerOverlay = document.getElementById('winner-overlay');
     
-    // LANDING SCREEN LISTENERS
+    if (!winnerOverlay) {
+        winnerOverlay = document.createElement('div');
+        winnerOverlay.id = 'winner-overlay';
+        winnerOverlay.className = 'winner-overlay';
+        document.body.appendChild(winnerOverlay);
+    }
+    
+    winnerOverlay.innerHTML = `
+        <div class="winner-content">
+            <div class="winner-title">WINNER!</div>
+            <div class="winner-username">${winner.username}</div>
+            <div class="winner-card">Card #${winner.cardId}</div>
+        </div>
+    `;
+    
+    winnerOverlay.style.display = 'flex';
+}
+
+function hideWinnerAnnouncement() {
+    const winnerOverlay = document.getElementById('winner-overlay');
+    if (winnerOverlay) {
+        winnerOverlay.style.display = 'none';
+    }
+}
+
+function claimBingo() {
+    const isValid = checkForBingo();
+    
+    if (isValid && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+            type: 'claim_bingo',
+            isValid: true
+        }));
+        document.getElementById('bingo-btn').textContent = 'BINGO!';
+    } else {
+        const bingoBtn = document.getElementById('bingo-btn');
+        bingoBtn.textContent = 'Not Yet...';
+        setTimeout(() => bingoBtn.textContent = 'Bingo', 1000);
+    }
+}
+
+function setupEventListeners() {
     document.querySelectorAll('.stake-btn').forEach(button => {
         button.addEventListener('click', handleStakeSelection);
     });
 
-    document.getElementById('start-selection-btn')?.addEventListener('click', startSelectionPhase);
+    document.getElementById('start-selection-btn')?.addEventListener('click', joinGame);
 
-    // SELECTION SCREEN LISTENERS
     document.getElementById('confirm-card-btn')?.addEventListener('click', handleCardConfirmation);
 
-    // GAME SCREEN LISTENERS
     document.querySelector('.close-btn')?.addEventListener('click', function() {
         switchScreen(LANDING_SCREEN);
-        stopAutoCall();
-        if (gameTimerInterval) clearInterval(gameTimerInterval);
     });
     
     document.getElementById('exit-btn')?.addEventListener('click', function() {
         switchScreen(LANDING_SCREEN);
-        stopAutoCall();
-        if (gameTimerInterval) clearInterval(gameTimerInterval);
     });
     
-    document.getElementById('refresh-btn')?.addEventListener('click', endGame);
-    
-    // "BINGO" button 
-    document.getElementById('bingo-btn')?.addEventListener('click', function() {
-        if (checkForBingo()) {
-            document.getElementById('bingo-btn').textContent = 'BINGO!';
-            stopAutoCall();
-        } else {
-            const bingoBtn = document.getElementById('bingo-btn');
-            bingoBtn.textContent = 'Not Yet...';
-            setTimeout(() => bingoBtn.textContent = 'Bingo', 1000);
+    document.getElementById('refresh-btn')?.addEventListener('click', function() {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            location.reload();
         }
     });
+    
+    document.getElementById('bingo-btn')?.addEventListener('click', claimBingo);
 }
 
-// Initialize
 document.addEventListener('DOMContentLoaded', function() {
     setupEventListeners();
     document.getElementById('start-selection-btn').textContent = `▷ Play ${currentStake} ETB`;
     
-    // Check for test mode - add #game to URL to directly view game screen
-    if (window.location.hash === '#game') {
-        hasPlayerCard = true;
-        selectedCardId = 44;
-        isCardConfirmed = true;
-        switchScreen(GAME_SCREEN);
-        initializeMasterGrid();
-        generatePlayerCard(44);
-        startAutoCall();
-    } else {
-        switchScreen(LANDING_SCREEN);
-    }
+    connectWebSocket();
+    
+    switchScreen(LANDING_SCREEN);
 });
